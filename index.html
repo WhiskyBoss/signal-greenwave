@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>號誌綠波協調 Signal Green Wave</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#0c1410;color:#e8f2ea}
+header{padding:22px 16px 8px;max-width:1080px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,40px)}h1 span{color:#57d977}
+.sub{color:#a9c4ae;line-height:1.6}.wrap{max-width:1080px;margin:auto;padding:12px 16px 30px;display:grid;gap:14px}
+.card{background:#14211a;border:1px solid #274534;border-radius:16px;padding:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+label{font-size:13px;color:#b9d2be;display:grid;gap:5px}input[type=range]{width:100%;accent-color:#57d977}
+select,button{background:#1d3226;color:#e8f2ea;border:1px solid #3a5c46;border-radius:10px;padding:9px 12px;font-size:15px}
+button{cursor:pointer;background:#1e7a3c;border-color:#57d977;font-weight:700}button.alt{background:#1d3226}
+.row{display:flex;flex-wrap:wrap;gap:9px;align-items:center}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat{background:#0e1a13;border-radius:12px;padding:12px}.stat b{display:block;font-size:24px;color:#7ee79a}.stat small{color:#9db8a4}
+canvas{width:100%;height:auto;background:#f4f8f4;border-radius:12px}
+table{width:100%;border-collapse:collapse;font-size:13px;overflow-x:auto;display:block}th,td{padding:7px 8px;border-bottom:1px solid #274534;text-align:right;white-space:nowrap}th{color:#9fd8ab}
+.note{font-size:13px;color:#a9c4ae;line-height:1.7}footer{max-width:1080px;margin:auto;padding:0 16px 28px;color:#8aa892;font-size:12px;line-height:1.7}
+.legend{font-size:12px;color:#a9c4ae}.sw{display:inline-block;width:22px;height:8px;border-radius:3px;vertical-align:middle;margin:0 4px 0 10px}
+</style></head><body>
+<header><h1>🚦 號誌<span>綠波</span>協調</h1>
+<p class="sub">Signal Green Wave — 以 MAXBAND 式頻寬最大化搜尋幹道各路口的時相偏移（offset），配合 Webster 最佳週期與綠燈分配、Robertson 車隊擴散模型與確定性排隊延誤估計，在時空圖上看見雙向綠波帶。</p></header>
+<div class="wrap">
+<section class="card"><div class="grid">
+<label>情境預設<select id="preset"><option value="uniform">均勻間距幹道</option><option value="irregular">不規則間距</option><option value="bottleneck">瓶頸路口（綠燈短）</option></select></label>
+<label>路口數 <span id="nVal"></span><input id="n" type="range" min="3" max="8" step="1" value="5"></label>
+<label>平均間距 (m) <span id="spVal"></span><input id="spacing" type="range" min="200" max="700" step="25" value="400"></label>
+<label>設計速率 (km/h) <span id="vVal"></span><input id="speed" type="range" min="25" max="60" step="1" value="40"></label>
+<label>尖峰流量比 Y（Σy）<span id="yVal"></span><input id="yratio" type="range" min="0.35" max="0.9" step="0.01" value="0.68"></label>
+<label>週期 (s) <span id="cVal"></span><input id="cycle" type="range" min="50" max="150" step="1" value="90"></label>
+<label>去程權重 <span id="wVal"></span><input id="weight" type="range" min="0.1" max="0.9" step="0.05" value="0.55"></label>
+<label>車隊擴散 α <span id="aVal"></span><input id="alpha" type="range" min="0" max="0.8" step="0.05" value="0.35"></label>
+</div>
+<div class="row" style="margin-top:12px">
+<button id="optBtn">⚡ 最佳化偏移（MAXBAND 式搜尋）</button>
+<button id="webBtn" class="alt">套用 Webster 週期</button>
+<button id="zeroBtn" class="alt">偏移歸零（未協調）</button>
+<button id="idealBtn" class="alt">去程理想偏移</button>
+</div><p class="note" id="msg"></p></section>
+
+<section class="card"><div class="stats" id="stats"></div></section>
+
+<section class="card"><h2>時空圖 Time–Space Diagram</h2>
+<canvas id="ts" width="980" height="560"></canvas>
+<p class="legend"><span class="sw" style="background:#57d977"></span>綠燈<span class="sw" style="background:#e05252"></span>紅燈<span class="sw" style="background:#1565c0"></span>去程綠波帶邊界<span class="sw" style="background:#ef6c00"></span>回程綠波帶邊界<span class="sw" style="background:#90a4ae"></span>車輛軌跡（擴散取樣）</p>
+<p class="note">橫軸為沿幹道距離，縱軸為時間（兩個週期）。斜線斜率即設計速率；能在所有路口都落在綠燈內的出發時刻集合，其最寬連續區間就是該方向的「頻寬（bandwidth）」。</p></section>
+
+<section class="card"><h2>各路口時制</h2><div id="table"></div>
+<p class="note">延誤以 1 秒步進確定性排隊模型估計：上游放行車隊經 Robertson 擴散後抵達下游，紅燈與排隊消散期間累積延誤；「停等比例」為抵達時面臨紅燈或排隊的車輛占比近似。最佳化採多起點座標下降（步長遞減）+ 隨機重啟，目標為加權雙向頻寬，屬 MAXBAND 式啟發搜尋，非混合整數規劃精確解。</p></section>
+</div>
+<footer>免責聲明：本頁為非營利教育用途之教學模型，參數與流量為示意範例；實際號誌時制設計須依現場調查、行人與轉向需求及主管機關規範辦理，不得直接作為工程或交通管制依據。</footer>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+function rng(seed){let s=seed>>>0;return()=>{s=(s*1664525+1013904223)>>>0;return s/4294967296}}
+const mod=(a,n)=>((a%n)+n)%n;
+// Webster optimal cycle & splits. ys: critical flow ratios, L total lost time (s)
+function webster(ys,L){const Y=ys.reduce((a,b)=>a+b,0);const C0=(1.5*L+5)/Math.max(0.05,1-Y);
+ const C=Math.min(180,Math.max(40,C0));const G=Math.max(10,C-L);
+ const greens=ys.map(y=>Math.max(7,G*y/Math.max(Y,1e-9)));return{cycle:C,Y,greens}}
+// Feasible departure-time set on a circle: intersection of shifted green arcs.
+// positions m, offsets s (green start), greens s, cycle s, speed m/s, dir +1/-1
+function feasibleBand(positions,offsets,greens,cycle,speed,dir){
+ const x0=dir>0?positions[0]:positions[positions.length-1];
+ const arcs=positions.map((x,i)=>{const travel=Math.abs(x-x0)/speed;
+   return{start:mod(offsets[i]-travel,cycle),len:greens[i]}});
+ // split circle at all arc endpoints, test each elementary segment midpoint
+ const pts=new Set([0,cycle]);
+ arcs.forEach(a=>{pts.add(a.start);pts.add(mod(a.start+a.len,cycle))});
+ const sorted=[...pts].sort((a,b)=>a-b);const segs=[];
+ for(let k=0;k<sorted.length-1;k++){const a=sorted[k],b=sorted[k+1];if(b-a<1e-9)continue;
+   const mid=(a+b)/2;const ok=arcs.every(ar=>mod(mid-ar.start,cycle)<=ar.len+1e-9);
+   if(ok)segs.push({start:a,end:b})}
+ // merge adjacent + wrap
+ const merged=[];for(const s of segs){const last=merged[merged.length-1];
+   if(last&&Math.abs(last.end-s.start)<1e-9)last.end=s.end;else merged.push({...s})}
+ let best={start:0,end:0,width:0};
+ for(const m of merged){const w=m.end-m.start;if(w>best.width)best={start:m.start,end:m.end,width:w}}
+ if(merged.length>1){const f=merged[0],l=merged[merged.length-1];
+   if(f.start<1e-9&&Math.abs(l.end-cycle)<1e-9){const w=(f.end)+(cycle-l.start);
+     if(w>best.width)best={start:l.start,end:f.end+cycle,width:w}}}
+ const measure=merged.reduce((s,m)=>s+m.end-m.start,0);
+ return{width:best.width,start:best.start,end:best.end,measure,segments:merged}}
+function objective(pos,off,greens,cycle,speed,w){
+ const out=feasibleBand(pos,off,greens,cycle,speed,1).width;
+ const inn=feasibleBand(pos,off,greens,cycle,speed,-1).width;
+ return{out,in:inn,total:w*out+(1-w)*inn}}
+// MAXBAND-style heuristic: multi-start coordinate descent with shrinking steps
+function optimizeOffsets(pos,greens,cycle,speed,w,seed){
+ const n=pos.length,rand=rng(seed||12345);
+ const starts=[];starts.push(new Array(n).fill(0));
+ starts.push(pos.map(x=>mod(x/speed,cycle)));            // ideal outbound
+ starts.push(pos.map(x=>mod(-x/speed,cycle)));           // ideal inbound
+ for(let r=0;r<14;r++)starts.push(Array.from({length:n},()=>rand()*cycle));
+ let best=null;
+ for(const st of starts){let off=st.slice();off[0]=0; // fix reference intersection
+   let cur=objective(pos,off,greens,cycle,speed,w).total;
+   for(let step=cycle/4;step>0.05;step/=2){let improved=true,guard=0;
+     while(improved&&guard++<60){improved=false;
+       for(let i=1;i<n;i++)for(const d of[step,-step]){
+         const trial=off.slice();trial[i]=mod(trial[i]+d,cycle);
+         const v=objective(pos,trial,greens,cycle,speed,w).total;
+         if(v>cur+1e-9){off=trial;cur=v;improved=true}}}}
+   if(!best||cur>best.value)best={offsets:off,value:cur}}
+ const o=objective(pos,best.offsets,greens,cycle,speed,w);
+ return{offsets:best.offsets,out:o.out,in:o.in,total:o.total}}
+// Robertson platoon dispersion: q2(t)=F q1(t-T)+(1-F) q2(t-1), F=1/(1+alpha*beta*T)
+function dispersion(profile,travel,alpha,beta){
+ const T=Math.max(1,Math.round(travel));const F=1/(1+(alpha==null?0.35:alpha)*(beta==null?0.8:beta)*T*0.1);
+ const out=new Array(profile.length).fill(0);let prev=0;
+ for(let t=0;t<profile.length;t++){const inp=t-T>=0?profile[t-T]:0;
+   const v=F*inp+(1-F)*prev;out[t]=v;prev=v}
+ return{profile:out,F}}
+// Deterministic queue delay at one intersection given arrival profile (veh/s, 1s bins)
+function queueDelay(arrivals,offset,green,cycle,satFlow){
+ let q=0,delay=0,veh=0,stopped=0;
+ for(let t=0;t<arrivals.length;t++){const a=arrivals[t];veh+=a;
+   const inGreen=mod(t-offset,cycle)<green;
+   if(a>0&&(!inGreen||q>0.01))stopped+=a;
+   q+=a;const dep=inGreen?Math.min(q,satFlow):0;q-=dep;delay+=q}
+ return{delayPerVeh:veh>0?delay/veh:0,totalDelay:delay,vehicles:veh,stopRatio:veh>0?stopped/veh:0,endQueue:q}}
+// Simulate outbound platoons through the arterial for delay comparison
+function simulate(pos,offsets,greens,cycle,speed,alpha,demand){
+ const horizon=cycle*6,sat=0.5; // veh/s/lane-group aggregate
+ let arrivals=new Array(horizon).fill(0);
+ // upstream release: uniform demand gated by first green (saturated discharge shape)
+ for(let t=0;t<horizon;t++)arrivals[t]=mod(t-offsets[0],cycle)<greens[0]?Math.min(sat,demand/Math.max(0.1,greens[0]/cycle)):0;
+ const per=[];let totalDelay=0,totalVeh=0,totalStop=0;
+ for(let i=0;i<pos.length;i++){
+   const r=queueDelay(arrivals,offsets[i],greens[i],cycle,sat);
+   per.push(r);totalDelay+=r.totalDelay;totalVeh+=r.vehicles;totalStop+=r.stopRatio*r.vehicles;
+   if(i<pos.length-1){const travel=(pos[i+1]-pos[i])/speed;
+     // departure profile approx: arrivals reshaped by green gating, then dispersed
+     const dep=arrivals.map((a,t)=>mod(t-offsets[i],cycle)<greens[i]?Math.max(a,sat*0.85):0);
+     arrivals=dispersion(dep,travel,alpha).profile}}
+ return{per,delayPerVeh:totalVeh>0?totalDelay/Math.max(1,totalVeh/pos.length):0,
+   avgDelayPerIntersection:per.reduce((s,r)=>s+r.delayPerVeh,0)/pos.length,
+   stopRatio:totalVeh>0?totalStop/totalVeh:0}}
+
+let state={};
+function buildArterial(){
+ const preset=$("preset").value,n=+$("n").value,spacing=+$("spacing").value;
+ const rand=rng(preset==="irregular"?777:42);const pos=[0];
+ for(let i=1;i<n;i++){let d=spacing;
+   if(preset==="irregular")d=spacing*(0.55+rand()*1.1);
+   pos.push(pos[i-1]+Math.round(d/10)*10)}
+ const Y=+$("yratio").value;
+ // flow ratios: mainline share varies; bottleneck preset has one heavy cross street
+ let shares=pos.map((_,i)=>1+0.25*Math.sin(i*1.7));
+ if(preset==="bottleneck")shares[Math.floor(n/2)]=0.35; // less green for mainline there
+ const ssum=shares.reduce((a,b)=>a+b,0);
+ // y_i here = mainline critical ratio; green share proportional to shares
+ const cycle=+$("cycle").value,L=8;
+ const greens=shares.map(s=>Math.max(10,(cycle-L)*0.62*s/(ssum/n)));
+ return{pos,greens,cycle,Y,shares}}
+function refresh(offsets,msg){
+ const speed=+$("speed").value/3.6,w=+$("weight").value,alpha=+$("alpha").value;
+ const{pos,greens,cycle}=buildArterial();
+ if(!offsets||offsets.length!==pos.length)offsets=state.offsets&&state.offsets.length===pos.length?state.offsets:new Array(pos.length).fill(0);
+ const obj=objective(pos,offsets,greens,cycle,speed,w);
+ const sim=simulate(pos,offsets,greens,cycle,speed,alpha,0.32);
+ const base=simulate(pos,new Array(pos.length).fill(0),greens,cycle,speed,alpha,0.32);
+ state={pos,greens,cycle,speed,offsets,obj,sim};
+ $("nVal").textContent=$("n").value;$("spVal").textContent=$("spacing").value+" m";
+ $("vVal").textContent=$("speed").value+" km/h";$("yVal").textContent=(+$("yratio").value).toFixed(2);
+ $("cVal").textContent=cycle+" s";$("wVal").textContent=Math.round(w*100)+"% 去程";
+ $("aVal").textContent=alpha.toFixed(2);
+ if(msg)$("msg").textContent=msg;
+ const minG=Math.min(...greens);
+ $("stats").innerHTML=[
+  ["去程頻寬",obj.out.toFixed(1)+" s","週期的 "+Math.round(obj.out/cycle*100)+"%"],
+  ["回程頻寬",obj.in.toFixed(1)+" s","週期的 "+Math.round(obj.in/cycle*100)+"%"],
+  ["頻寬效率",(obj.total/minG*100).toFixed(0)+"%","加權頻寬 ÷ 最短綠燈 "+minG.toFixed(0)+" s"],
+  ["平均延誤/路口",sim.avgDelayPerIntersection.toFixed(1)+" s/車","未協調 "+base.avgDelayPerIntersection.toFixed(1)+" s/車"],
+  ["停等比例",Math.round(sim.stopRatio*100)+"%","未協調 "+Math.round(base.stopRatio*100)+"%"],
+  ["幹道長度",(pos[pos.length-1]/1000).toFixed(2)+" km",pos.length+" 個路口"]
+ ].map(s=>`<div class="stat"><small>${s[0]}</small><b>${s[1]}</b><small>${s[2]}</small></div>`).join("");
+ $("table").innerHTML="<table><tr><th>路口</th><th>位置 m</th><th>間距 m</th><th>綠燈 s</th><th>偏移 offset s</th><th>延誤 s/車</th><th>停等%</th></tr>"+
+  pos.map((x,i)=>`<tr><td>#${i+1}</td><td>${x}</td><td>${i?x-pos[i-1]:"—"}</td><td>${greens[i].toFixed(1)}</td><td>${mod(offsets[i],cycle).toFixed(1)}</td><td>${sim.per[i].delayPerVeh.toFixed(1)}</td><td>${Math.round(sim.per[i].stopRatio*100)}</td></tr>`).join("")+"</table>";
+ draw()}
+function draw(){
+ const cv=$("ts");let ctx=null;try{ctx=cv&&cv.getContext?cv.getContext("2d"):null}catch(e){ctx=null}
+ if(!ctx||!state.pos)return;
+ const{pos,greens,cycle,speed,offsets}=state;
+ const W=cv.width,H=cv.height,padL=56,padR=18,padT=16,padB=36;
+ const xmax=pos[pos.length-1]*1.04,tmax=cycle*2;
+ const X=x=>padL+(W-padL-padR)*x/xmax, Y=t=>padT+(H-padT-padB)*t/tmax;
+ ctx.clearRect(0,0,W,H);ctx.fillStyle="#f4f8f4";ctx.fillRect(0,0,W,H);
+ ctx.strokeStyle="#cfd8cf";ctx.fillStyle="#455a4a";ctx.font="12px system-ui";
+ for(let t=0;t<=tmax;t+=cycle/2){ctx.beginPath();ctx.moveTo(padL,Y(t));ctx.lineTo(W-padR,Y(t));ctx.stroke();
+   ctx.fillText(t.toFixed(0)+"s",8,Y(t)+4)}
+ pos.forEach((x,i)=>{ctx.fillText("#"+(i+1)+" "+x+"m",X(x)-18,H-12)});
+ // red/green bars at each intersection
+ pos.forEach((x,i)=>{ctx.fillStyle="#e05252";ctx.fillRect(X(x)-4,Y(0),8,Y(tmax)-Y(0));
+   ctx.fillStyle="#2e9e4f";
+   for(let k=-1;k<3;k++){const s=offsets[i]+k*cycle;
+     const a=Math.max(0,s),b=Math.min(tmax,s+greens[i]);
+     if(b>a)ctx.fillRect(X(x)-4,Y(a),8,Y(b)-Y(a))}});
+ // sample vehicle trajectories (outbound, every cycle/12 departure)
+ ctx.strokeStyle="rgba(120,144,156,.55)";ctx.lineWidth=1;
+ for(let d=0;d<cycle;d+=cycle/14){ctx.beginPath();
+   ctx.moveTo(X(pos[0]),Y(d));ctx.lineTo(X(pos[pos.length-1]),Y(d+pos[pos.length-1]/speed));ctx.stroke()}
+ // band edges both directions, repeated over 2 cycles
+ const band=(dir,color)=>{const b=feasibleBand(pos,offsets,greens,cycle,speed,dir);
+   if(b.width<=0)return;ctx.strokeStyle=color;ctx.lineWidth=3;
+   const xA=dir>0?pos[0]:pos[pos.length-1],xB=dir>0?pos[pos.length-1]:pos[0];
+   const travel=Math.abs(xB-xA)/speed;
+   for(let k=-1;k<3;k++)for(const t0 of[b.start,b.start+b.width]){
+     ctx.beginPath();ctx.moveTo(X(xA),Y(t0+k*cycle));ctx.lineTo(X(xB),Y(t0+k*cycle+travel));ctx.stroke()}
+   ctx.lineWidth=1};
+ band(1,"#1565c0");band(-1,"#ef6c00");
+ ctx.fillStyle="#26332a";ctx.fillText("時間 ↓",8,14);ctx.fillText("距離 →",W-70,14)}
+$("optBtn").onclick=()=>{const{pos,greens,cycle}=buildArterial();
+ const r=optimizeOffsets(pos,greens,cycle,+$("speed").value/3.6,+$("weight").value);
+ refresh(r.offsets,`最佳化完成：去程頻寬 ${r.out.toFixed(1)} s、回程 ${r.in.toFixed(1)} s（加權 ${r.total.toFixed(1)} s）。`)};
+$("webBtn").onclick=()=>{const n=+$("n").value,Y=+$("yratio").value;
+ const ys=Array.from({length:n},()=>Y/2);const wres=webster([Y],8);
+ $("cycle").value=Math.round(Math.min(150,Math.max(50,wres.cycle)));
+ refresh(null,`Webster 最佳週期 C₀=(1.5L+5)/(1−Y)=${wres.cycle.toFixed(1)} s（L=8 s、Y=${Y.toFixed(2)}），已套用。`)};
+$("zeroBtn").onclick=()=>refresh(new Array(+$("n").value).fill(0),"偏移已歸零：所有路口同時起綠（未協調基準）。");
+$("idealBtn").onclick=()=>{const{pos,cycle}=buildArterial();const v=+$("speed").value/3.6;
+ refresh(pos.map(x=>mod(x/v,cycle)),"去程理想偏移：車隊以設計速率行駛時一路綠燈，但回程通常受損。")};
+["preset","n","spacing","speed","yratio","cycle","weight","alpha"].forEach(id=>{
+ $(id).addEventListener("input",()=>refresh(null));$(id).addEventListener("change",()=>refresh(null))});
+refresh(null,"按「最佳化偏移」搜尋雙向綠波帶，或先套用 Webster 週期。");
+window.__app={webster,feasibleBand,objective,optimizeOffsets,dispersion,queueDelay,simulate,
+ get state(){return state},refresh};
+</script></body></html>
